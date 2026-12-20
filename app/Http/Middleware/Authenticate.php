@@ -49,6 +49,35 @@ class Authenticate extends Middleware
 
         $this->authenticate($request, $guards);
 
+        // Privileged API access is reserved for the existing customer integration
+        // identity. Preserve its historical contribution namespace while strictly
+        // limiting it to the operations the portal actually needs.
+        if (in_array('api', $guards, true)) {
+            $caller = $request->user();
+            $group = $caller?->group;
+            if ($caller && (in_array((int) $caller->id, [1, 2, 3], true)
+                || $group?->is_owner || $group?->is_admin || $group?->is_modo)) {
+                $allowed = [
+                    'GET' => [
+                        'api/user', 'api/torrents', 'api/torrents/filter', 'api/torrents/{id}',
+                        'api/user/torrent-contributions/capabilities',
+                        'api/user/torrent-contributions/{contributionId}',
+                    ],
+                    'POST' => [
+                        'api/user', 'api/user/torrents', 'api/user/verify', 'api/user/verify-torrents',
+                        'api/user/update-password', 'api/user/activate', 'api/user/auto-login-token',
+                        'api/user/remove-all-torrents', 'api/user/restore', 'api/user/enable-downloads',
+                    ],
+                    'PUT' => ['api/user/torrent-contributions/{contributionId}'],
+                ];
+
+                if ((int) $caller->id !== 3
+                    || !in_array($request->route()?->uri(), $allowed[$request->method()] ?? [], true)) {
+                    return response()->json(['message' => 'This credential is not authorised for this operation.'], 403);
+                }
+            }
+        }
+
         return $next($request);
     }
 
