@@ -20,6 +20,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Staff\StoreCategoryRequest;
 use App\Http\Requests\Staff\UpdateCategoryRequest;
 use App\Models\Category;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Intervention\Image\Facades\Image;
 use Exception;
 
@@ -119,7 +121,29 @@ class CategoryController extends Controller
      */
     public function destroy(Category $category): \Illuminate\Http\RedirectResponse
     {
-        $category->delete();
+        // Include retired/soft-deleted torrents: deleting their category must not
+        // erase historical catalogue IDs or any dependent customer records.
+        $categoryId = $category->getKey();
+
+        foreach (['torrents', 'nzbs', 'requests'] as $table) {
+            if (DB::table($table)->where('category_id', $categoryId)->exists()) {
+                return to_route('staff.categories.index')
+                    ->withError('Category contains current or historical listings or requests and cannot be deleted.');
+            }
+        }
+
+        try {
+            $category->delete();
+        } catch (QueryException $exception) {
+            // A concurrent insert can race the pre-check; the database's
+            // restrictive foreign keys remain the authoritative final guard.
+            if ((int) ($exception->errorInfo[1] ?? 0) !== 1451) {
+                throw $exception;
+            }
+
+            return to_route('staff.categories.index')
+                ->withError('Category contains current or historical listings or requests and cannot be deleted.');
+        }
 
         return to_route('staff.categories.index')
             ->withSuccess('Category Successfully Deleted');
