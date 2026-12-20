@@ -192,6 +192,10 @@ class UserController extends BaseController
             ], 'User not found');
         }
 
+        if ($this->protectedCustomerTarget($user, true)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
+        }
+
         // Get attached torrents count
         $attachedTorrentCount = $user->attachedTorrents()->count();
         $attachedTorrentIds = $user->attachedTorrents()->pluck('torrents.id')->toArray();
@@ -272,6 +276,10 @@ class UserController extends BaseController
                     'email'       => $request->email,
                 ],
             ], 'User not found');
+        }
+
+        if ($this->protectedCustomerTarget($user, true)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
         }
 
         // Get all attached torrents for the user
@@ -361,6 +369,10 @@ class UserController extends BaseController
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
         }
 
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
+        }
+
         // Determine the new password
         $newPassword = null;
         $passwordGenerated = false;
@@ -445,6 +457,10 @@ class UserController extends BaseController
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
         }
 
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
+        }
+
         // Get the member group (active users group)
         $memberGroup = cache()->rememberForever('member_group', fn () => Group::query()->where('slug', '=', 'user')->first());
 
@@ -457,7 +473,9 @@ class UserController extends BaseController
         $user->active = true;
         $user->can_download = true;  // Ensure download capability is enabled
         $user->email_verified_at = $user->email_verified_at ?? now();
-        $user->group_id = $memberGroup->id;
+        if (in_array($user->group->slug, ['validating', 'pruned'], true)) {
+            $user->group_id = $memberGroup->id;
+        }
         $user->save();
 
         return $this->sendResponse([
@@ -468,7 +486,7 @@ class UserController extends BaseController
             'email'             => $user->email,
             'active'            => (bool) $user->active,
             'group_id'          => $user->group_id,
-            'group_name'        => $memberGroup->name,
+            'group_name'        => $user->group_id === $memberGroup->id ? $memberGroup->name : $user->group?->name,
             'previous_group_id' => $previousGroupId,
             'updated_at'        => $user->updated_at?->toIso8601String(),
         ], 'User activated successfully');
@@ -527,6 +545,10 @@ class UserController extends BaseController
 
         if (!$user) {
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
+        }
+
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
         }
 
         // Since validation already ensures all torrent IDs exist, use them directly
@@ -623,6 +645,11 @@ class UserController extends BaseController
             return $this->sendError('User Inactive', 'User account is not active', 403);
         }
 
+        // Staff and reserved service identities must authenticate directly.
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account must sign in directly', 403);
+        }
+
         // Use the AutoLoginToken model to generate token (stored in database)
         $expiresInMinutes = $request->integer('expires_in_minutes', 5);
         $autoLoginToken = \App\Models\AutoLoginToken::generateFor($user, $expiresInMinutes);
@@ -689,6 +716,10 @@ class UserController extends BaseController
 
         if (!$user) {
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
+        }
+
+        if ($this->protectedCustomerTarget($user, true)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
         }
 
         // Withdraw independent support under the same lock as source changes.
@@ -761,6 +792,10 @@ class UserController extends BaseController
 
         if (!$user) {
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
+        }
+
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
         }
 
         // Check if user is actually deleted
@@ -852,6 +887,10 @@ class UserController extends BaseController
             return $this->sendError('User Not Found', 'Unable to find user with the provided identifier', 404);
         }
 
+        if ($this->protectedCustomerTarget($user)) {
+            return $this->sendError('Unauthorized', 'This account requires direct staff review', 403);
+        }
+
         // Check previous state
         $wasDisabled = !$user->can_download;
         $previousGroupId = $user->group_id;
@@ -900,6 +939,14 @@ class UserController extends BaseController
      * @throws \Random\RandomException
      * @return string
      */
+    private function protectedCustomerTarget(User $user, bool $allowBlockedCustomer = false): bool
+    {
+        $group = $user->group;
+        return !$group || $group->is_owner || $group->is_admin || $group->is_modo
+            || in_array((int) $user->id, [1, 2, 3], true)
+            || (!$allowBlockedCustomer && in_array($group->slug, ['banned', 'disabled'], true));
+    }
+
     private function generateSecurePassword(): string
     {
         // Define character sets
